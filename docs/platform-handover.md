@@ -5,7 +5,7 @@ and how to set up a new app the same way. **No secret values are in this file** 
 safe to share inside Bayer. Secrets live in Agentrix (and in the owner's local `.dev.vars`, never in git or chat).
 
 Owner until handover: Karandeep Singh (karandeep.singh@bayer.com), Life Sciences Regulatory.
-Last updated: 26 Nov 2026 (AgriGuide `AGQC_SECOND_MODEL` + 40/min rate limit, UST `QC_MODEL=microsoft-foundry-eu/gpt-6-sol-2`, APRS Opus-only benchmark, Opus 5.5 note).
+Last updated: 30 Nov 2026 (provider-agnostic env-var model routing across AgriGuide QC, UST, and APRS — ready for future EU Gemini Neon without code changes; reasoning-token headroom; status/health model visibility).
 
 ---
 
@@ -72,8 +72,8 @@ Values used by both apps (none of these are secret):
 | Scope (`AZURE_SCOPE`) | `https://bayer.com/ai-gateway-prod-idp/.default` |
 | Resource app (the Gateway in Entra) | "AI-Gateway-PROD-IDP", app id `cd0c8712-6bcf-4da5-9033-9f0d002cac16` (token `aud`) |
 | Permission on our app | Application permission `llm.read` on AI-Gateway-PROD-IDP, admin consent granted |
-| Gateway endpoint (`TFY_BASE_URL`) | `https://eu.ai-gateway.int.bayer.ai/api/llm` (calls `/v1/messages` for Claude and `/chat/completions` for EU GPT-6 Sol) |
-| Model | **AgriGuide QC:** `anthropic/claude-opus-5` (Run 1) + `AGQC_SECOND_MODEL=microsoft-foundry-eu/gpt-6-sol-2` (Run 2, EU-hosted). **UST Extractor:** Stage 1 `anthropic/claude-sonnet-5`, Stage 2 QC & recheck `QC_MODEL=microsoft-foundry-eu/gpt-6-sol-2` (EU-hosted, falls back to Sonnet on final retry), Stage 3 remediation fresh `anthropic/claude-opus-5`. **APRS:** `anthropic/claude-opus-5` only (26 Nov 2026 benchmark on 5 MSDSs showed GPT-6 Sol added 0 new catches). Note: `claude-opus-5-5` fails forced `tool_choice: tool` on Bedrock with HTTP 400. |
+| Gateway endpoint (`TFY_BASE_URL`) | `https://eu.ai-gateway.int.bayer.ai/api/llm` (calls `/v1/messages` for `anthropic/*` models and `/chat/completions` for any other provider-prefixed EU model such as `microsoft-foundry-eu/*` or future `google-vertex-eu/*`) |
+| Model | **AgriGuide QC:** `anthropic/claude-opus-5` (Run 1, `AGQC_MODEL`) + `AGQC_SECOND_MODEL=microsoft-foundry-eu/gpt-6-sol-2` (Run 2, EU-hosted). **UST Extractor:** Stage 1 `anthropic/claude-sonnet-5` (`UST_EXTRACT_MODEL`), Stage 2 QC & recheck `QC_MODEL=microsoft-foundry-eu/gpt-6-sol-2` (EU-hosted, falls back to Sonnet on final retry), Stage 3 remediation fresh `anthropic/claude-opus-5` (`UST_REMEDIATE_MODEL`). **APRS:** `anthropic/claude-opus-5` (`APRS_MODEL`; 26 Nov 2026 benchmark on 5 MSDSs showed GPT-6 Sol added 0 new catches). Note: `claude-opus-5-5` fails forced `tool_choice: tool` on Bedrock with HTTP 400, so keep Claude on `anthropic/claude-opus-5`. |
 
 AI Gateway hosts (production): `cp.ai-gateway.int.bayer.ai` = portal/admin (log in here to see the virtual
 account); `global.` / `eu.` / `us.ai-gateway.int.bayer.ai` = model calls. Never point an app at `cp`.
@@ -343,14 +343,42 @@ extraction, then delete the four old tokens. Deleting a token blindly can break 
 **Use Summary Table Extractor** — see that repo's `DEPLOYMENT.md`. Agentrix secrets/env vars (per stage: Dev, QA, Prod):
 `AZURE_CLIENT_SECRET`, `PILOT_GATE_SECRET` (must match `PILOT_GATE_HEADER_VALUE` in `app/index.html`),
 `QC_MODEL=microsoft-foundry-eu/gpt-6-sol-2` (routes Stage 2 independent QC and Stage 3 recheck to EU-hosted GPT-6 Sol
-with automatic Sonnet fallback; remove the variable to fall back to Sonnet-only QC), `RATE_LIMIT_PER_MINUTE=20`,
-`DAILY_BUDGET_USD=100`, plus the Agentrix-provided ones.
+with automatic Sonnet fallback; remove the variable to fall back to Sonnet-only QC), optional `UST_EXTRACT_MODEL`
+(default `anthropic/claude-sonnet-5`) and `UST_REMEDIATE_MODEL` (default `anthropic/claude-opus-5`),
+`RATE_LIMIT_PER_MINUTE=20`, `DAILY_BUDGET_USD=100`, plus the Agentrix-provided ones. Active models are shown at
+`GET /api/features` (`extractModel`, `qcModel`, `remediateModel`).
 Background jobs run inside the pod, so keep one replica warm (minScale 1) or jobs are lost on restart.
 
 **AgriGuide QC Assistant** — see this repo's `DEPLOYMENT.md`. Agentrix secrets/env vars (per stage: Dev, QA, Prod):
-`AZURE_CLIENT_SECRET`, `QUILL_API_KEY`, `AGQC_SECOND_MODEL=microsoft-foundry-eu/gpt-6-sol-2` (runs a second independent
-EU-hosted model automatically on every Run QC; remove the variable to fall back to single-model Opus 5),
-`RATE_LIMIT_PER_MINUTE=40`, `DAILY_BUDGET_USD=100`, `AUDIT_TTL_SECONDS=15552000`, plus the Agentrix-provided ones.
+`AZURE_CLIENT_SECRET`, `QUILL_API_KEY`, optional `AGQC_MODEL` (default `anthropic/claude-opus-5`),
+`AGQC_SECOND_MODEL=microsoft-foundry-eu/gpt-6-sol-2` (runs a second independent EU-hosted model automatically on every
+Run QC; remove the variable to fall back to single-model primary), `RATE_LIMIT_PER_MINUTE=40`, `DAILY_BUDGET_USD=100`,
+`AUDIT_TTL_SECONDS=15552000`, plus the Agentrix-provided ones. Active models are shown at `GET /api/status`
+(`primaryModel`, `secondModelId`).
 No pilot-gate secret. The QC engine runs in the colleague's browser (Pyodide from `cdn.jsdelivr.net`); label files
 never leave the browser — only the model prompts go through the relay. It never publishes to Quill or AgriGuide.
 Without a persistent volume, colleague feedback and the audit trail reset on restart (copies are in the logs).
+
+### Switching models later (e.g. when EU Gemini Neon lands on Bayer AI Gateway)
+
+All three agents (AgriGuide QC `1.2.94+`, UST Extractor `1.1.44+`, APRS Digitalisation `1.1.9+`) use **explicit
+env-var model routing** — they never auto-switch models from `/v1/models` (live Gateway check on 30 Nov 2026 showed
+newly listed models can reject `/chat/completions` or exhaust output tokens on `reasoning_tokens` before emitting tool
+calls). Every non-Anthropic `provider/model` routes automatically to `/chat/completions` with reasoning-token headroom
+(`max_completion_tokens` up to `32,768`), exact Gateway `costInUSD` tracking, and loud error messages on truncation or
+missing provider prefixes.
+
+When a new EU-hosted model (such as `google-vertex-eu/gemini-4-neon`, exact ID verified in
+`https://eu.ai-gateway.int.bayer.ai/api/llm/v1/models`) becomes available and passes a benchmark on real labels/MSDSs,
+no code change is needed — set the env vars in **Agentrix Development** first, verify on the status/health endpoint and
+a real run, then set the same vars in QA and Production:
+
+| Agent | Env var(s) to switch to EU Neon | Verify at |
+|---|---|---|
+| **AgriGuide QC** | `AGQC_MODEL=<eu-neon-id>` (Run 1) + `AGQC_SECOND_MODEL=anthropic/claude-opus-5` (Run 2) | `GET /api/status` (`primaryModel`, `secondModelId`) |
+| **UST Extractor** | `QC_MODEL=<eu-neon-id>` (Stage 2 QC/recheck); optionally `UST_EXTRACT_MODEL=<eu-neon-id>` (Stage 1); `UST_REMEDIATE_MODEL=anthropic/claude-opus-5` (default) | `GET /api/features` (`extractModel`, `qcModel`, `remediateModel`) |
+| **APRS Digitalisation** | `APRS_MODEL=<eu-neon-id>` (default `anthropic/claude-opus-5`) | `GET /health` (`model`) |
+
+Keep `anthropic/claude-opus-5` (not `claude-opus-5-5`) for Claude slots until AWS Bedrock supports forced
+`tool_choice: tool` on Opus 5.5, and always choose an **EU-hosted** provider prefix (`eu` / EU plane) for Bayer
+regulatory data residency.
