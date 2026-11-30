@@ -39,7 +39,7 @@ import {
 } from "./knowledge.js";
 import { estimateCostUsd } from "./governance.js";
 import { getGatewayAccessToken, gatewayConfig } from "./entra.js";
-import { callOpenAiChat, isOpenAiModel, resolveQcModel } from "./openai-chat.js";
+import { callOpenAiChat, isOpenAiModel, resolveExtractModel, resolveQcModel, resolveRemediateModel } from "./openai-chat.js";
 import { deriveRateCounts, singleActiveConcentration, chosenActiveForMultiAi, labelMethodFacts, acidEquivalentConcentration } from "./derive-rates.js";
 
 const MAX_TOKENS = 64000;
@@ -878,9 +878,10 @@ async function extractChunkTwoPass(
     "One skeleton per use + use site + application method.",
     "If CHUNK BODY has no crop/use directions, return rows: []."
   ].join(" ");
+  const extractModel = resolveExtractModel(env, MODEL_STANDARD);
   const skMessages = [{ role: "user", content: buildDocMessageBlocks(doc, chunk.text, skeletonNote) }];
-  const skTurn = await callAnthropic(env, skMessages, systemBlocks, tools, "emit_use_row_skeletons");
-  addUsage(usageTotals, skTurn.data.usage);
+  const skTurn = await callAnthropic(env, skMessages, systemBlocks, tools, "emit_use_row_skeletons", extractModel);
+  addUsage(usageTotals, skTurn.data.usage, extractModel);
   const skeletons = skTurn.toolUse.input?.rows ?? [];
   if (skeletonsLackUses(skeletons)) {
     if (chunkCount > 1) {
@@ -917,8 +918,8 @@ async function extractChunkTwoPass(
     for (let attempt = 1; attempt <= CHUNK_EXTRACT_MAX_ATTEMPTS; attempt++) {
       try {
         const detMessages = [{ role: "user", content: buildDocMessageBlocks(doc, chunk.text, detailNote) }];
-        const detTurn = await callAnthropic(env, detMessages, systemBlocks, tools, "emit_use_summary_rows");
-        addUsage(usageTotals, detTurn.data.usage);
+        const detTurn = await callAnthropic(env, detMessages, systemBlocks, tools, "emit_use_summary_rows", extractModel);
+        addUsage(usageTotals, detTurn.data.usage, extractModel);
         const merged = mergeSkeletonsIntoRows(batch, detTurn.toolUse.input?.rows ?? []);
         if (isMostlyEmptyNsRows(merged)) {
           console.warn(`pass 2 empty for "${batchLabel}" (continuing)`);
@@ -1159,10 +1160,11 @@ async function runRemediationLoop(env, jobId, fileIndex, state, rawRows, doc, pa
         ].join("\n"))
       }
     ];
+    const remediateModel = resolveRemediateModel(env, MODEL_ESCALATED);
     try {
-      const corr = await callAnthropic(env, corrMessages, systemBlocks, tools, "emit_row_patches", MODEL_ESCALATED);
+      const corr = await callAnthropic(env, corrMessages, systemBlocks, tools, "emit_row_patches", remediateModel);
       await assertNotCancelled(env, jobId);
-      addUsage(usageTotals, corr.data.usage, MODEL_ESCALATED);
+      addUsage(usageTotals, corr.data.usage, remediateModel);
       const merged = applyRowPatches(rawRows, corr.toolUse.input || {});
       rawRows = merged.rows;
       console.log(`applied ${merged.applied} patch(es), added ${merged.added}, removed ${merged.removed} — ${rawRows.length} row(s) now`);

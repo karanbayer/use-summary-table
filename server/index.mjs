@@ -31,7 +31,7 @@ import {
 } from "./lib/governance.mjs";
 import { getGatewayAccessToken, gatewayConfig } from "./lib/entra.mjs";
 import { readMessagesStream, withStreamEnabled } from "./lib/anthropic-stream.mjs";
-import { callOpenAiChat, isAllowedModel, isOpenAiModel, resolveQcModel } from "./lib/openai-chat.mjs";
+import { callOpenAiChat, isAllowedModel, isOpenAiModel, resolveExtractModel, resolveQcModel, resolveRemediateModel } from "./lib/openai-chat.mjs";
 import { initSoftJobs, handleSoftJobs } from "./lib/soft-jobs.mjs";
 
 const PORT = Number(process.env.PORT) || 8080;
@@ -103,9 +103,11 @@ async function handleFeatures(_req, res) {
     // Soft async: in-process queue + memory store. Needs Knative minScale: 1.
     backgroundJobs: true,
     backgroundJobsMode: "soft-async",
-    softAsyncBuild: "2026-11-26a",
+    softAsyncBuild: "2026-11-30a",
     runtime: "agentrix",
-    qcModel: resolveQcModel(env, null)
+    extractModel: resolveExtractModel(env, null),
+    qcModel: resolveQcModel(env, null),
+    remediateModel: resolveRemediateModel(env, null)
   });
 }
 
@@ -194,7 +196,7 @@ async function handleExtract(req, res) {
     return json(res, 400, { error: { message: "Request body must be valid JSON" } });
   }
 
-  if (!isAllowedModel(model)) {
+  if (!isAllowedModel(model, env)) {
     return json(res, 400, { error: { message: `Model not allowed: ${model || "(missing)"}` } });
   }
 

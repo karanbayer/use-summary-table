@@ -43,7 +43,9 @@ Optional (defaults match `wrangler.toml`):
 | `TFY_BASE_URL` | `https://eu.ai-gateway.int.bayer.ai/api/llm` |
 | `RATE_LIMIT_PER_MINUTE` | `20` |
 | `DAILY_BUDGET_USD` | `100` |
-| `QC_MODEL` | unset (defaults to `anthropic/claude-sonnet-5`; set `microsoft-foundry-eu/gpt-6-sol-2` for cross-model EU QC) |
+| `UST_EXTRACT_MODEL` | unset (defaults to `anthropic/claude-sonnet-5`; any EU provider-prefixed model works via `/chat/completions`, e.g. future `google-vertex-eu/gemini-4-neon` after benchmarking) |
+| `QC_MODEL` | unset (defaults to `anthropic/claude-sonnet-5`; set `microsoft-foundry-eu/gpt-6-sol-2` — or a future EU provider-prefixed model — for cross-model EU QC) |
+| `UST_REMEDIATE_MODEL` | unset (defaults to `anthropic/claude-opus-5`; optional Stage 3 remediation override) |
 | `KILL_SWITCH_ENABLED` | unset / `false` |
 | `KILL_SWITCH_REASON` | shown when kill switch is on |
 

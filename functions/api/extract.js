@@ -103,7 +103,7 @@ export async function onRequestPost(context) {
     });
   }
 
-  if (!isAllowedModel(model)) {
+  if (!isAllowedModel(model, env)) {
     return new Response(JSON.stringify({ error: { message: `Model not allowed: ${model || "(missing)"}` } }), {
       status: 400,
       headers: { "content-type": "application/json" }

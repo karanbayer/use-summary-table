@@ -11,7 +11,7 @@ const DEFAULT_AUDIT_TTL_SECONDS = 180 * 24 * 60 * 60;
 const MODEL_PRICING = {
   "anthropic/claude-sonnet-5": { inputPerMtok: 3, outputPerMtok: 15 },
   "anthropic/claude-opus-5": { inputPerMtok: 15, outputPerMtok: 75 },
-  "microsoft-foundry-eu/gpt-6-sol-2": { inputPerMtok: 2.5, outputPerMtok: 15 }
+  "microsoft-foundry-eu/gpt-6-sol-2": { inputPerMtok: 2.5, outputPerMtok: 10 }
 };
 const DEFAULT_MODEL = "anthropic/claude-sonnet-5";
 

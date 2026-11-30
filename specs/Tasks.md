@@ -425,6 +425,11 @@ Findings recorded in `docs/CODE-REVIEW.md`.
     Done when: setting `QC_MODEL=microsoft-foundry-eu/gpt-6-sol-2` routes Stage 2 independent QC (and Stage 3 recheck) through Bayer AI Gateway's OpenAI `/chat/completions` translator (`openai-chat.js`/`.mjs`) with SSE keepalives, strict model allowlist, exact `costInUSD` accounting, final-attempt Sonnet fallback, fresh Opus remediation conversation (Critical/High only, capped at 40, declinable when cell is already accurate), and `scripts/sync-server-pipeline.sh --check` enforced in `deploy.yml`; leaving `QC_MODEL` unset preserves Sonnet-only behavior.
     Note: done (`PIPELINE_BUILD = 2026-11-26a`). Benchmarked on 2 planted-defect 30+ page labels (12/12 caught vs Sonnet 4/6 + 1 timeout) and 2 real Sonnet extractions (14/17 High/Critical real regulatory defects caught including 25-ft aquatic setback and scrambled Canola units that Sonnet self-QC missed, at ~3× lower QC cost).
 
+[x] Task 64: Provider-agnostic per-stage env-var routing (`UST_EXTRACT_MODEL`, `QC_MODEL`, `UST_REMEDIATE_MODEL`)
+    Satisfies: R26, R27
+    Done when: any non-Anthropic EU provider-prefixed model (e.g. future `google-vertex-eu/gemini-4-neon`) routes through `/chat/completions` with reasoning-token headroom (`max_completion_tokens` up to 32,768) and loud truncation/invalid-env errors; `isAllowedModel(model, env)` honors operator-configured env vars without weakening browser-side validation; `GET /api/features` advertises active `extractModel`, `qcModel`, `remediateModel`; GPT-6 Sol fallback output rate unified to `$10/Mtok`; production defaults remain unchanged until env vars are set.
+    Note: done (`PIPELINE_BUILD = 2026-11-30a`).
+
 
 
 

@@ -1,8 +1,8 @@
 // Minimal Anthropic-Messages <-> OpenAI-Chat-Completions translator for
-// EU-hosted Microsoft Foundry models (e.g. microsoft-foundry-eu/gpt-6-sol-2)
-// routed through Bayer's AI Gateway (/chat/completions).
+// non-Anthropic EU models routed through Bayer's AI Gateway (/chat/completions),
+// e.g. microsoft-foundry-eu/gpt-6-sol-2 or future google-vertex-eu/gemini-4-neon.
 //
-// Always calls Foundry EU with stream:false (fast 20-30s on 30+ page labels,
+// Always calls /chat/completions with stream:false (fast on 30+ page labels,
 // zero chunk-reassembly drift, and returns exact usage.costInUSD). Callers in
 // HTTP relays wrap this call in SSE keepalives so proxies never idle-timeout.
 //
@@ -15,26 +15,70 @@ export const ALLOWED_MODELS = new Set([
   "microsoft-foundry-eu/gpt-6-sol-2"
 ]);
 
-const OPENAI_PROVIDER_PREFIX = "microsoft-foundry-eu/";
-const DEFAULT_MAX_COMPLETION_TOKENS = 12000;
-const MAX_COMPLETION_TOKENS_CAP = 16384;
+const PROVIDER_MODEL_RE = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9._-]*$/i;
+const DEFAULT_MAX_COMPLETION_TOKENS = 16384;
+const REASONING_TOKEN_HEADROOM = 8192;
+const MAX_COMPLETION_TOKENS_CAP = 32768;
 
-export function isAllowedModel(model) {
-  return typeof model === "string" && ALLOWED_MODELS.has(model.trim());
-}
-
-export function isOpenAiModel(model) {
-  return typeof model === "string" && model.trim().startsWith(OPENAI_PROVIDER_PREFIX);
+export function isValidProviderModel(model) {
+  return typeof model === "string" && PROVIDER_MODEL_RE.test(model.trim());
 }
 
 /**
- * Resolves the QC model from env.QC_MODEL if present and allowlisted;
- * otherwise falls back to `fallback` (Sonnet).
+ * Checks whether `model` is allowed for this server: either in the built-in
+ * ALLOWED_MODELS set or explicitly configured by the operator via env vars
+ * (UST_EXTRACT_MODEL, QC_MODEL, UST_REMEDIATE_MODEL, or comma-separated ALLOWED_MODELS).
  */
-export function resolveQcModel(env, fallback = "anthropic/claude-sonnet-5") {
-  const configured = String(env?.QC_MODEL || "").trim();
-  if (configured && isAllowedModel(configured)) return configured;
+export function isAllowedModel(model, env = null) {
+  if (typeof model !== "string") return false;
+  const trimmed = model.trim();
+  if (!trimmed) return false;
+  if (ALLOWED_MODELS.has(trimmed)) return true;
+  if (!env || !isValidProviderModel(trimmed)) return false;
+
+  const configured = [
+    env.UST_EXTRACT_MODEL,
+    env.QC_MODEL,
+    env.UST_REMEDIATE_MODEL,
+    ...(typeof env.ALLOWED_MODELS === "string" ? env.ALLOWED_MODELS.split(",") : [])
+  ]
+    .map(v => String(v || "").trim())
+    .filter(Boolean);
+
+  return configured.includes(trimmed);
+}
+
+/**
+ * Non-Anthropic provider-prefixed models (e.g. microsoft-foundry-eu/*,
+ * google-vertex-eu/*, openai/*) use the AI Gateway's OpenAI /chat/completions
+ * endpoint; anthropic/* models use /v1/messages.
+ */
+export function isOpenAiModel(model) {
+  if (typeof model !== "string") return false;
+  const trimmed = model.trim();
+  return trimmed.includes("/") && !trimmed.startsWith("anthropic/");
+}
+
+function resolveConfiguredModel(env, envKey, fallback) {
+  const configured = String(env?.[envKey] || "").trim();
+  if (!configured) return fallback;
+  if (isValidProviderModel(configured)) return configured;
+  console.error(
+    `[openai-chat] Ignoring invalid ${envKey}="${configured}" (expected "provider/model"); falling back to "${fallback}"`
+  );
   return fallback;
+}
+
+export function resolveExtractModel(env, fallback = "anthropic/claude-sonnet-5") {
+  return resolveConfiguredModel(env, "UST_EXTRACT_MODEL", fallback);
+}
+
+export function resolveQcModel(env, fallback = "anthropic/claude-sonnet-5") {
+  return resolveConfiguredModel(env, "QC_MODEL", fallback);
+}
+
+export function resolveRemediateModel(env, fallback = "anthropic/claude-opus-5") {
+  return resolveConfiguredModel(env, "UST_REMEDIATE_MODEL", fallback);
 }
 
 function flattenTextBlocks(content) {
@@ -59,7 +103,7 @@ function flattenTextBlocks(content) {
 /**
  * Converts an Anthropic /v1/messages request body into an OpenAI
  * /chat/completions request body (stream: false). Strips Anthropic-only fields
- * like cache_control.
+ * like cache_control and reserves reasoning-token headroom for thinking models.
  */
 export function toOpenAiChatPayload(anthropicBody) {
   if (!anthropicBody || typeof anthropicBody !== "object") {
@@ -79,7 +123,7 @@ export function toOpenAiChatPayload(anthropicBody) {
 
   const reqMax = Number(anthropicBody.max_tokens);
   const maxCompletionTokens = Number.isFinite(reqMax) && reqMax > 0
-    ? Math.min(Math.max(Math.round(reqMax), 4096), MAX_COMPLETION_TOKENS_CAP)
+    ? Math.min(Math.max(Math.round(reqMax) + REASONING_TOKEN_HEADROOM, DEFAULT_MAX_COMPLETION_TOKENS), MAX_COMPLETION_TOKENS_CAP)
     : DEFAULT_MAX_COMPLETION_TOKENS;
 
   const payload = {
@@ -152,11 +196,18 @@ export function fromOpenAiChatResponse(data) {
   }
 
   const finish = choice.finish_reason;
+  const rawUsage = data.usage || {};
+  const reasoningTokens = rawUsage.completion_tokens_details?.reasoning_tokens;
+
+  if (finish === "length" && toolCalls.length === 0) {
+    const reasonNote = typeof reasoningTokens === "number" ? ` (reasoning_tokens=${reasoningTokens})` : "";
+    throw new Error(`Model hit max_completion_tokens before emitting tool_calls${reasonNote}`);
+  }
+
   const stop_reason = finish === "length"
     ? "max_tokens"
     : (toolCalls.length ? "tool_use" : "end_turn");
 
-  const rawUsage = data.usage || {};
   const inputTokens = Number(rawUsage.prompt_tokens) || 0;
   const outputTokens = Number(rawUsage.completion_tokens) || 0;
   const usage = {
@@ -167,6 +218,9 @@ export function fromOpenAiChatResponse(data) {
   };
   if (typeof rawUsage.costInUSD === "number" && Number.isFinite(rawUsage.costInUSD)) {
     usage.costInUSD = rawUsage.costInUSD;
+  }
+  if (typeof reasoningTokens === "number" && Number.isFinite(reasoningTokens)) {
+    usage.reasoningTokens = reasoningTokens;
   }
 
   return { stop_reason, content, usage };

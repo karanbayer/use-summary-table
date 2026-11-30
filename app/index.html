@@ -4493,11 +4493,13 @@ const REMEDIATION_MAX_CYCLES = 1;
 // /v1/models on global.ai-gateway.int.bayer.ai).
 const MODEL_STANDARD = "anthropic/claude-sonnet-5";
 const MODEL_ESCALATED = "anthropic/claude-opus-5";
-// Optional cross-model QC override (advertised by GET /api/features when
-// server env QC_MODEL is configured, e.g. microsoft-foundry-eu/gpt-6-sol-2).
+// Optional per-stage model overrides advertised by GET /api/features when
+// server env vars (UST_EXTRACT_MODEL, QC_MODEL, UST_REMEDIATE_MODEL) are set.
+let MODEL_EXTRACT = MODEL_STANDARD;
 let MODEL_QC = MODEL_STANDARD;
+let MODEL_REMEDIATE = MODEL_ESCALATED;
 // Bump when changing the interactive AI pipeline so logs prove which build ran.
-const PIPELINE_BUILD = "2026-11-26a";
+const PIPELINE_BUILD = "2026-11-30a";
 // Soft-warn thresholds only (interactive still proceeds). Prefer background
 // for batches / SIVANTO-class PDFs via the explicit Run in background button.
 const INTERACTIVE_WARN_FILES = 3;
@@ -5098,7 +5100,7 @@ async function readUstResultStream(response) {
   throw new Error("AI relay stream ended without a result");
 }
 
-async function callAnthropic(messages, systemBlocks, tools, toolChoiceName, model = MODEL_STANDARD, opts = {}) {
+async function callAnthropic(messages, systemBlocks, tools, toolChoiceName, model = MODEL_EXTRACT, opts = {}) {
   const maxAttempts = Number(opts.maxAttempts) > 0 ? Number(opts.maxAttempts) : MAX_ATTEMPTS;
   const body = JSON.stringify({
     model,
@@ -6172,8 +6174,8 @@ async function runRemediationLoop(state, rawRows, doc, pageMarkedText, systemBlo
   let { qcReport } = state;
   let cycle = 0;
   let remediationStepsDone = 0;
-  const remediationModel = MODEL_ESCALATED;
-  const remediationLabel = "Opus";
+  const remediationModel = MODEL_REMEDIATE;
+  const remediationLabel = remediationModel === MODEL_ESCALATED ? "Opus" : remediationModel;
   let aborted = false;
 
   if (!qcNeedsRemediation(qcReport)) {
@@ -7404,8 +7406,14 @@ if (jobIdParam) {
     const res = await fetch("/api/features");
     if (!res.ok) return;
     const features = await res.json();
+    if (typeof features.extractModel === "string" && features.extractModel.trim()) {
+      MODEL_EXTRACT = features.extractModel.trim();
+    }
     if (typeof features.qcModel === "string" && features.qcModel.trim()) {
       MODEL_QC = features.qcModel.trim();
+    }
+    if (typeof features.remediateModel === "string" && features.remediateModel.trim()) {
+      MODEL_REMEDIATE = features.remediateModel.trim();
     }
     if (features.backgroundJobs === false) {
       backgroundJobsAvailable = false;
